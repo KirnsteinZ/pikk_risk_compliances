@@ -1,7 +1,7 @@
 # Module Design Plan - FSIS (Financial Services Integrated System) V2
 
 > Formerly: Dashboard Konglomerasi Keuangan
-> Updated for Phase 1b requirements
+> Updated for Phase 1b + 1c requirements
 
 ## Table of Contents
 1. [Overview](#1-overview)
@@ -13,6 +13,7 @@
 7. [Database Entity Overview](#7-database-entity-overview)
 8. [Future Phase Extensibility](#8-future-phase-extensibility)
 9. [Phase 1b Change Log](#9-phase-1b-change-log)
+10. [Phase 1c Change Log](#10-phase-1c-change-log)
 
 ---
 
@@ -23,6 +24,8 @@ This document defines the module design for **FSIS (Financial Services Integrate
 **Key design goal**: Every module should be **generic, configurable, and reusable** so that the same patterns serve Phase 1 (Profil Risiko Terintegrasi) and future phases (Phase 2: Intragroup & KPMM, Phase 3: Risk Appetite/Tolerance, Phase 4: Stress Testing & Bank Risk Profile) without rewriting.
 
 **Phase 1b additions**: DB-driven dynamic approval workflows, multi-company user-role mapping, Parameter Matrix Profil Risiko, observability infrastructure (telemetry, tracing, middleware logging).
+
+**Phase 1c additions**: Scoring guideline Rating→Score mapping, Worksheet Risk Profile lifecycle redesign (batch generation, re-calculate, delete draft, extended adjustments), Parameter Sandi Acuan (PIC management), Parameter Matrix Data Source (per-sandi bobot), Data Source UI overhaul (quantitative/qualitative composite rows), consolidated dynamic PIC resolution, upload/download Data Source via Excel.
 
 ---
 
@@ -234,6 +237,7 @@ INSERT INTO approval_workflow_stages (workflow_definition_id, stage_order, stage
 | `CrudService<T>` (Service) | Generic service accepting entity type `T`, providing `create()`, `read()`, `update()`, `delete()`, `list()`. |
 | `EntityValidator<T>` (Service) | Validates entity fields before save, using a field-schema definition. |
 | `SoftDeleteHandler` (Service) | Handles soft-delete with audit trail instead of hard delete. |
+| `ActionDisableGuard` (Service) | **(Phase 1c - NEW)** Conditionally disables actions based on entity status. E.g., disables DELETE for published Worksheet Data Source entities (REQ_021). Configured via `disabledActions` in CrudConfig. |
 
 **Configuration interface**:
 ```
@@ -243,6 +247,14 @@ CrudConfig<T> {
   softDelete: boolean
   requiresApproval: boolean        // if true, create/update enters approval workflow
   approvalConfig?: ApprovalWorkflowConfig
+  disabledActions?: DisabledActionRule[]  // Phase 1c: conditionally disable actions
+}
+
+// Phase 1c: conditional action disable rules
+DisabledActionRule {
+  action: 'DELETE' | 'EDIT' | 'UPDATE'
+  condition: (entity: T) => boolean   // e.g., (e) => e.status === 'PUBLISHED'
+  message?: string                    // tooltip text explaining why disabled
 }
 
 FieldDefinition {
@@ -322,7 +334,8 @@ ActionMenuItem {
 | `DynamicForm` (UI Component) | Renders a form based on field definitions (text, dropdown, toggle, textarea, number). |
 | `FormStateManager` (Hook/Service) | Tracks dirty state, validation state, and enables save-as-draft. |
 | `InlineEditableField` (UI Component) | Field that can switch between view mode and edit mode. |
-| `ThresholdEditor` (UI Component) | Specialized sub-form for scoring guidelines (score, min%, max%, guide text) with "Add New Row" capability. Used by Parameter Inheren. |
+| `ThresholdEditor` (UI Component) | Specialized sub-form for scoring guidelines (score, min%, max%, guide text) with "Add New Row" capability. Used by Parameter Inheren. **(Phase 1c)**: Extended with **Rating column** (1-5) and **Score mapping** — each threshold row now maps to a Rating, and each Rating maps to a Score value (3-step lookup: ratio → threshold → Rating → Score). |
+| `CompositeRowField` (UI Component) | **(Phase 1c - NEW)** Renders a structured row with multiple sub-fields in a single logical field. Used by Worksheet Data Source to render: **Value** (numeric input or dropdown) + **Petunjuk Pengisian** (read-only pre-filled text) + **Keterangan** (optional free text). Supports two variants: `QUANTITATIVE` (numeric Value) and `QUALITATIVE` (dropdown Value with configurable options like 1-5 or 1-2). |
 | `ChangeLogPreview` (UI Component) | Shows before/after diff when revising (AC 5c - Preview log). |
 
 **Configuration interface**:
@@ -334,6 +347,26 @@ FormConfig {
   layout: FormLayout               // single-column, two-column, stepped
   allowDraft: boolean
   showChangeLog: boolean           // for revise mode
+}
+
+// Phase 1c: CompositeRowField configuration
+CompositeRowFieldConfig {
+  variant: 'QUANTITATIVE' | 'QUALITATIVE'
+  valueField: {
+    type: 'NUMBER' | 'DROPDOWN'
+    options?: string[]             // for QUALITATIVE: e.g., ["1","2","3","4","5"] or ["1","2"]
+    required: boolean
+    placeholder?: string           // empty by default (Phase 1c: no "0.00" default)
+  }
+  petunjukField: {
+    type: 'READONLY_TEXT'
+    sourceField: string            // field name from sandi acuan master data
+  }
+  keteranganField: {
+    type: 'TEXTAREA'
+    required: false
+    placeholder: string
+  }
 }
 ```
 
@@ -431,9 +464,10 @@ ConfirmDialogConfig {
 
 | Component | Responsibility |
 |---|---|
-| `DraftService` (Service) | CRUD operations for draft records, linked to entity type and user. |
+| `DraftService` (Service) | CRUD operations for draft records, linked to entity type and user. **(Phase 1c)**: Includes `deleteDraft()` with confirmation dialog and audit logging. |
 | `DraftAutoSave` (Hook) | Periodically auto-saves form state as a draft. |
-| `DraftListView` (UI Component) | Uses DataTable module for the "Draft" tab with columns: Draft Name, Created Date, Last Modified. |
+| `DraftListView` (UI Component) | Uses DataTable module for the "Draft" tab with columns: Draft Name, Created Date, Last Modified. **(Phase 1c)**: Adds **Delete** action in three-dot menu for authorized roles (e.g., MLERM Maker for Worksheet Risk Profile drafts). |
+| `DraftDeleteConfirmation` (UI Component) | **(Phase 1c - NEW)** Confirmation popup for draft deletion. Shows entity name and warns that deletion is irreversible. |
 
 **Configuration interface**:
 ```
@@ -441,6 +475,9 @@ DraftConfig {
   entityType: string
   autoSaveInterval?: number        // ms, optional
   maxDraftsPerUser?: number
+  allowDelete: boolean             // Phase 1c: whether drafts can be deleted (default true)
+  deleteRoles?: RoleType[]         // Phase 1c: which roles can delete drafts
+  saveButtonLabel?: string         // Phase 1c: e.g., "Save as draft" (renamed from "Draft" per REQ_020)
 }
 ```
 
@@ -569,14 +606,16 @@ INSERT INTO user_company_roles (user_id, company_id, role_id, is_primary)
 
 **Composes**: CRUD Engine, Approval Workflow, Data Table, Form Engine, Import/Export Engine, Draft Management, Notification, Confirmation Dialog
 
-This module handles **Parameter Company**, **Parameter Inheren**, **Parameter KPMR**, and **Parameter Matrix Profil Risiko** (Phase 1b) as four instances of the same configurable architecture.
+This module handles **Parameter Company**, **Parameter Inheren**, **Parameter KPMR**, **Parameter Matrix Profil Risiko** (Phase 1b), **Parameter Sandi Acuan** (Phase 1c), and **Parameter Matrix Data Source** (Phase 1c) as six instances of the same configurable architecture.
 
 | Sub-Module | Entity-Specific Configuration |
 |---|---|
 | `ParameterCompany` | Fields: Company Name, Address, Phone Number, Internal/External toggle. |
-| `ParameterInheren` | Fields: Profil Risiko with sub-fields (Type of Data, Tipe Scoring Guideline, Bobot Value, Threshold settings). Uses ThresholdEditor component. |
+| `ParameterInheren` | Fields: Profil Risiko with sub-fields (Type of Data, Tipe Scoring Guideline, Bobot Value, Threshold settings). Uses ThresholdEditor component. **(Phase 1c)**: ThresholdEditor extended with **Rating** column (1-5) and **Score** mapping. Threshold min/max visible in **View mode** for Checker/Approver (REQ_002). |
 | `ParameterKPMR` | Fields: Profil Risiko with Bobot Value. |
 | `ParameterMatrixProfilRisiko` | **(Phase 1b - NEW)** Fields: Jenis Risiko, Bobot Inheren (%), Bobot KPMR (%), Formula Komposit. Manages weight values used in report score calculations. |
+| `ParameterSandiAcuan` | **(Phase 1c - NEW)** PIC assignment management per sandi acuan. Two tabs: Inherent / KPMR. Configures which LJK companies must fill each sandi acuan via 3 modes: All LJK, Company Type, or Individual LJK. Replaces static `datasource_codes.applicable_ljk` with dynamic UI-managed assignment. |
+| `ParameterMatrixDataSource` | **(Phase 1c - NEW)** Per-sandi bobot (weight) management within a risk type. Detail view shows LJK breakdown. Editable bobot column (numeric only). Submit → Approval flow. |
 
 Each sub-module is simply an **instance configuration**, not a separate codebase:
 
@@ -629,7 +668,7 @@ const inherenConfig: ParameterModuleConfig = {
   tabs: ["published", "status_approval", "need_action", "draft"],
 }
 
-// Parameter KPMR instance- same structure, different fields
+// Parameter KPMR instance - same structure, different fields
 const kpmrConfig: ParameterModuleConfig = { ... }
 
 // Parameter Matrix Profil Risiko instance (Phase 1b - NEW)
@@ -677,6 +716,105 @@ TABLE: parameter_matrix_profil_risiko
 
 The `CompositeScoreCalculator` in the Report Module reads from this table at report generation time, ensuring that weight changes are immediately reflected without code deployment.
 
+**Parameter Sandi Acuan (Phase 1c - NEW)**:
+
+New sub-menu under Parameter for managing **PIC (Person In Charge) assignment** per sandi acuan. This replaces the static `datasource_codes.applicable_ljk` field with a dynamic, UI-managed PIC assignment system. MLERM users can configure which LJK companies must fill each sandi acuan without developer involvement.
+
+```
+// Parameter Sandi Acuan config instance (Phase 1c)
+const sandiAcuanConfig: ParameterModuleConfig = {
+  entityType: "parameter_sandi_acuan",
+  title: "Parameter - Sandi Acuan",
+  tabs: ["inherent", "kpmr"],                // two header tabs
+  summaryColumns: [
+    { field: "sandiCode", label: "Sandi", sortable: true },
+    { field: "riskType", label: "Risiko", sortable: true, filterable: true },
+    { field: "permintaanData", label: "Permintaan Data", sortable: true },
+    { field: "picMode", label: "PIC Mode", sortable: true },
+    { field: "picCount", label: "Jumlah PIC", sortable: true },
+  ],
+  searchableFields: ["sandiCode", "riskType", "permintaanData"],
+  approvalWorkflow: "resolved_from_db",
+}
+
+TABLE: sandi_acuan_pic_mapping
+  id: UUID (PK)
+  sandi_code: integer             -- FK -> datasource_codes.kode_sandi
+  tab_type: enum                  -- INHERENT | KPMR
+  pic_mode: enum                  -- ALL_LJK | COMPANY_TYPE | INDIVIDUAL_LJK
+  company_type_filter: string[]   -- used when pic_mode = COMPANY_TYPE (e.g., ["Asuransi", "Multifinance"])
+  individual_ljk_ids: UUID[]      -- used when pic_mode = INDIVIDUAL_LJK
+  updated_by: FK -> users
+  updated_at: timestamp
+
+-- PIC mode resolution:
+-- ALL_LJK: all 13 LJK companies must fill this sandi
+-- COMPANY_TYPE: only companies matching the company_type (from Parameter Company) must fill
+-- INDIVIDUAL_LJK: specific company IDs explicitly selected
+```
+
+**PIC Assignment popup** (REQ_018): Radio button with 3 options:
+1. **All LJK** — all companies are PIC
+2. **Company Type** — filter by company type (e.g., Asuransi, Bank, Sekuritas, Multifinance). Company types come from `companies.company_type` field (future Phase: parameterized Company Type CRUD).
+3. **Individual LJK** — checkbox list of specific companies
+
+**Parameter Matrix - Data Source (Phase 1c - NEW)**:
+
+New sub-tab under Parameter Matrix for managing **bobot (weight) per sandi acuan** within a risk type. This provides granular weight control at the data source level (e.g., the weight of "Gap" calculation in Risiko Stratejik).
+
+```
+// Parameter Matrix Data Source config instance (Phase 1c)
+const matrixDataSourceConfig: ParameterModuleConfig = {
+  entityType: "parameter_matrix_data_source",
+  title: "Parameter Matrix - Data Source",
+  summaryColumns: [
+    { field: "riskType", label: "Risiko", sortable: true },
+    { field: "sandiCode", label: "Sandi Acuan", sortable: true },
+    { field: "permintaanData", label: "Permintaan Data", sortable: false },
+    { field: "bobot", label: "Bobot", sortable: true },
+  ],
+  formFields: [
+    { name: "bobot", type: "NUMBER", required: true, label: "Bobot",
+      validationRules: [{ type: "NUMERIC_ONLY" }] },
+  ],
+  approvalWorkflow: "resolved_from_db",
+  tabs: ["published", "status_approval", "need_action", "draft"],
+}
+
+TABLE: parameter_matrix_data_source
+  id: UUID (PK)
+  risk_type: string              -- e.g., "Risiko Stratejik"
+  sandi_code: integer            -- FK -> datasource_codes.kode_sandi
+  permintaan_data: string        -- label from sandi acuan
+  bobot: decimal                 -- weight value (numeric only)
+  ljk_breakdown: JSONB           -- per-LJK detail from Parameter Company (read-only display)
+  status: ApprovalStatus
+  version: integer
+  created_by: FK -> users
+  created_at: timestamp
+```
+
+**Scoring Guideline Rating → Score mapping (Phase 1c - REQ_001)**:
+
+The ThresholdEditor in Parameter Inheren is extended with a new 3-step scoring pipeline:
+
+```
+TABLE: parameter_inheren_thresholds (UPDATED Phase 1c)
+  id: UUID (PK)
+  parameter_inheren_id: FK -> parameter_inheren
+  score: decimal                 -- existing: the threshold score
+  min_value: decimal             -- existing: minimum threshold %
+  max_value: decimal             -- existing: maximum threshold %
+  guide_text: text               -- existing: scoring guideline text
+  rating: integer                -- Phase 1c NEW: rating value (1-5)
+  mapped_score: decimal          -- Phase 1c NEW: score derived from rating
+
+-- Scoring pipeline (Phase 1c):
+-- Step 1: Calculate ratio from assessment factor (e.g., 2.94%)
+-- Step 2: Map ratio to threshold range (min <= ratio < max) → get Rating (e.g., Rating = 3)
+-- Step 3: Map Rating to Score via mapped_score (e.g., Score = 60)
+```
+
 **Pages provided by Parameter Module (auto-generated per config)**:
 - Summary Page (with tabs: Published, Status Approval, Need Action, Draft)
 - Detail View Page
@@ -691,14 +829,21 @@ The `CompositeScoreCalculator` in the Report Module reads from this table at rep
 
 | Component | Responsibility |
 |---|---|
-| `WorksheetSourceData` (Sub-Module) | Input form for Inherent + KPMR data per risk type, month, and year. **Data input is scoped to the user's active company via CompanyAccessGuard.** |
-| `WorksheetConsolidated` (Sub-Module) | Read-only consolidated view (Inherent tab + KPMR tab). |
-| `WorksheetProfilRisiko` (Sub-Module) | Combined view for risk profile data. |
+| `WorksheetSourceData` (Sub-Module) | Input form for Inherent + KPMR data per risk type, month, and year. **Data input is scoped to the user's active company via CompanyAccessGuard.** **(Phase 1c)**: Uses `CompositeRowField` for structured input (Value + Petunjuk Pengisian + Keterangan). No default "0.00" — fields start empty with mandatory validation. Inherent splits into Kuantitatif (numeric) and Kualitatif (dropdown 1-5 or 1-2). KPMR uses dropdown rating 1-5. Delete disabled for published entries (REQ_021). Button renamed to "Save as draft" (REQ_020). |
+| `WorksheetSourceUpload` (Sub-Module) | **(Phase 1c - NEW)** Upload Data Source via Excel file for all risk types (REQ_016). Uses Import/Export Engine with per-risk-type template mapping. |
+| `WorksheetSourceTemplateDownload` (Sub-Module) | **(Phase 1c - NEW)** Download template for Data Source upload (REQ_017). Generates Excel template with correct sandi acuan headers per risk type. |
+| `WorksheetConsolidated` (Sub-Module) | Read-only consolidated view (Inherent tab + KPMR tab). **(Phase 1c)**: Adds **Sandi Acuan column**. Value cells display **Value + Keterangan** (with line break). Dynamically includes new PIC LJK companies when they publish Data Source (REQ_006). Excel download capability (REQ_007). |
+| `WorksheetProfilRisiko` (Sub-Module) | Combined view for risk profile data. **(Phase 1c - MAJOR REDESIGN)**: See detailed redesign below. |
 | `SteppedFormWizard` (UI Component) | Multi-step form (Step 1: Select risk type/month/year -> Step 2: Fill Inherent -> Step 3: Fill KPMR -> Step 4: Confirm & Submit). |
 | `OriginalValueStore` (Service) | Stores original (OG) values that cannot be edited once saved. |
 | `OverrideValueStore` (Service) | Stores override values separately; override takes precedence over OG for reporting. |
 | `DetailExpandCard` (UI Component) | Expandable card showing sub-category details. |
-| `ConsolidationEngine` (Service) | Aggregates datasource values across LJK companies. **Supports per-kode-sandi aggregation logic** (SUM or AVERAGE) driven by the `datasource_codes` table. |
+| `ConsolidationEngine` (Service) | Aggregates datasource values across LJK companies. **Supports per-kode-sandi aggregation logic** (SUM or AVERAGE) driven by the `datasource_codes` table. **(Phase 1c)**: Now resolves PIC list dynamically from `sandi_acuan_pic_mapping` table instead of static `datasource_codes.applicable_ljk`. |
+| `RiskProfileGenerator` (Service) | **(Phase 1c - NEW)** Batch-generates all 12 risk profiles for a given period. Auto-creates all risk type entries at once instead of one-by-one. |
+| `RiskProfileRecalculator` (Service) | **(Phase 1c - NEW)** Re-calculates a specific risk (or all risks via "Semua Risiko") within an existing Worksheet Risk Profile. Re-runs consolidation + scoring and replaces previous values. |
+| `ScoreRatingAdjuster` (Service) | **(Phase 1c - NEW)** Handles adjustment of Score & Rating for Inherent, KPMR, **Komposit** (new), and **Final Rating Profil Risiko LJK** (new). Adjusted values appear only in "After Adjustment" table. |
+| `PicStatusIndicator` (UI Component) | **(Phase 1c - NEW)** Shows per-risk PIC completion status: **Success** (all PIC LJK published) or **In-progress** (some missing). Clickable icon opens popup listing unpublished LJK. Cross-references `sandi_acuan_pic_mapping` against published Data Sources. |
+| `BeforeAfterMatrix` (UI Component) | **(Phase 1c - NEW)** Renders dual summary/matrix tables: "Before Adjustment" (system-calculated values) and "After Adjustment" (with manual adjustments applied). |
 
 **Key data model concept**:
 ```
@@ -762,6 +907,71 @@ Each kode sandi is mapped to specific LJK companies that must provide the data. 
 
 **Tabs**: Published, Status Approval, Need Action, Draft (same DataTable + TabContainer from core).
 
+**Worksheet Risk Profile — Phase 1c Lifecycle Redesign (REQ_008–015)**:
+
+The Worksheet Risk Profile flow is completely redesigned in Phase 1c. Key changes:
+
+```
+Previous flow (Phase 1):
+  User adds risks ONE BY ONE → each risk generates immediately → no delete → no re-calculate
+
+New flow (Phase 1c):
+  1. MLERM Maker creates Worksheet Risk Profile for a period (e.g., December 2025)
+  2. System AUTO-GENERATES all 12 risk types at once
+  3. Maker can adjust rasio penilaian (qualitative) and rating (qualitative + quantitative) per risk
+  4. Maker can SAVE AS DRAFT → can DELETE DRAFT (REQ_012)
+  5. If parameter changes or new data source published → Maker can RE-CALCULATE
+     per risk or "Semua Risiko" for all 12 (REQ_013)
+  6. Maker submits → Checker reviews (can adjust score & rating) → Approver approves
+  7. On PUBLISH → Report Integrated Risk Profile auto-generated by system (REQ_011 step 7)
+```
+
+**Before/After Adjustment Matrix (REQ_014)**:
+
+Two summary tables are displayed side by side:
+- **Before Adjustment**: System-calculated values (from consolidation + scoring pipeline). Updated on initial generation and re-calculate.
+- **After Adjustment**: Reflects manual score/rating adjustments. Initially identical to Before Adjustment.
+
+Adjustment scope (Phase 1c extends from 2 to 4 dimensions):
+
+| Dimension | Phase 1 | Phase 1c |
+|---|---|---|
+| Inherent Score & Rating | per risk type per LJK | per risk type per LJK (unchanged) |
+| KPMR Score & Rating | per risk type per LJK | per risk type per LJK (unchanged) |
+| **Komposit Score & Rating** | N/A | **(NEW)** per risk type per LJK |
+| **Final Rating Profil Risiko LJK** | N/A | **(NEW)** one rating per LJK across all risks |
+
+```
+// Komposit adjustment (REQ_014 Enhancement 2):
+// In detail view per risk, dropdown "Choose Parameter" now includes "Komposit"
+// User can adjust Score and Rating for Komposit per LJK
+// Note: composite score & rating do NOT auto-recalculate on inherent/KPMR adjustment
+
+// Final Rating adjustment (REQ_014 Enhancement 3):
+// "Profil Risiko LJK" rating in Before Adjustment table is clickable
+// Opens popup for final rating override
+// Updated value appears in After Adjustment table only
+```
+
+**PIC Status Indicator (REQ_015)**:
+
+```
+For each risk type in the Worksheet Risk Profile:
+  pic_required = resolve PIC list from sandi_acuan_pic_mapping for this risk
+  pic_published = SELECT company_id FROM worksheet_source_data
+                  WHERE risk_type = ? AND month = ? AND year = ? AND status = 'PUBLISHED'
+  if pic_published.count == pic_required.count:
+    status = SUCCESS (green checkmark)
+  else:
+    status = IN_PROGRESS (yellow indicator)
+    missing_ljk = pic_required - pic_published
+    // clicking icon shows popup with missing_ljk list
+```
+
+**Remove PIC validation (REQ_010)**: Previously, Worksheet Risk Profile could not be created if not all PIC LJK had published Data Source. This validation is removed — partial data is now allowed.
+
+**Formula changes (REQ_008, REQ_009)**: Risk Profile Inherent and KPMR calculation formulas are updated per the referenced "Risk Profile Revamp" and "KPMR Penilaian" sheets. The formulas are read from `parameter_inheren_thresholds` (with new Rating → Score mapping) and `parameter_matrix_data_source` (for per-sandi bobot).
+
 ---
 
 ### 5.5 Report Module
@@ -770,11 +980,11 @@ Each kode sandi is mapped to specific LJK companies that must provide the data. 
 
 | Component | Responsibility |
 |---|---|
-| `ReportProfilRisikoTerintegrasi` (Page) | Overview and detail pages for the integrated risk profile report. |
+| `ReportProfilRisikoTerintegrasi` (Page) | Overview and detail pages for the integrated risk profile report. **(Phase 1c)**: Report is now **auto-generated** when Worksheet Risk Profile is published (not manually triggered). Uses the "After Adjustment" values from the published Worksheet Risk Profile. |
 | `ReportOverviewTable` (UI Component) | Summary table listing all report periods. |
-| `ReportDetailView` (UI Component) | Detailed breakdown of a specific report with per-risk-type scoring. |
-| `RatingAdjustmentDialog` (UI Component) | Pop-up to adjust the rating with confirmation. |
-| `CompositeScoreCalculator` (Service) | Computes composite scores. **Reads weight values from `parameter_matrix_profil_risiko` table** (Phase 1b) instead of hardcoded weights. |
+| `ReportDetailView` (UI Component) | Detailed breakdown of a specific report with per-risk-type scoring. **(Phase 1c)**: Reflects the full 4-dimension adjustment (Inherent, KPMR, Komposit, Final Rating) from the published Worksheet Risk Profile. |
+| `RatingAdjustmentDialog` (UI Component) | Pop-up to adjust the rating with confirmation. **(Phase 1c)**: Rating adjustments now happen in Worksheet Risk Profile (upstream), not in the Report directly. Report shows the final adjusted values as read-only. |
+| `CompositeScoreCalculator` (Service) | Computes composite scores. **Reads weight values from `parameter_matrix_profil_risiko` table** (Phase 1b) instead of hardcoded weights. **(Phase 1c)**: Also reads per-sandi bobot from `parameter_matrix_data_source` table. Uses 3-step scoring pipeline (ratio → threshold → Rating → Score) from updated `parameter_inheren_thresholds`. |
 | `AssessmentFactorResolver` (Service) | Resolves sandi acuan for risk assessment ratios. **Supports both formula-based references (legacy) and direct kode sandi references (Phase 1b).** |
 | `ReportExportService` (Service) | Generates final report in Excel/PDF format for OJK submission. |
 
@@ -872,11 +1082,11 @@ Dashboard Module
   -> Role & Permission Module (Multi-Company)
   -> Notification Module
 
-Parameter Module (Company, Inheren, KPMR, Matrix Profil Risiko)
-  -> CRUD Engine Module
+Parameter Module (Company, Inheren, KPMR, Matrix Profil Risiko, Sandi Acuan [1c], Matrix Data Source [1c])
+  -> CRUD Engine Module (+ ActionDisableGuard [1c])
   -> Approval Workflow Module (DB-Driven)
   -> Data Table Module
-  -> Form Engine Module
+  -> Form Engine Module (+ ThresholdEditor Rating/Score [1c])
   -> Import/Export Engine Module
   -> Draft Management Module
   -> Notification Module
@@ -885,17 +1095,24 @@ Parameter Module (Company, Inheren, KPMR, Matrix Profil Risiko)
   -> Activity Log (ActivityLogger)
 
 Worksheet Module (Source Data, Consolidated, Profil Risiko)
-  -> CRUD Engine Module
+  -> CRUD Engine Module (+ ActionDisableGuard for published delete [1c])
   -> Approval Workflow Module (DB-Driven)
   -> Data Table Module
-  -> Form Engine Module
-  -> Import/Export Engine Module
-  -> Draft Management Module
+  -> Form Engine Module (+ CompositeRowField [1c])
+  -> Import/Export Engine Module (+ upload/download Data Source [1c])
+  -> Draft Management Module (+ delete draft [1c])
   -> Notification Module
   -> Confirmation Dialog Module
   -> Role & Permission Module (Multi-Company, CompanyAccessGuard)
   -> Activity Log (ActivityLogger)
-  -> ConsolidationEngine (SUM/AVERAGE per kode sandi)
+  -> ConsolidationEngine (SUM/AVERAGE per kode sandi, dynamic PIC from sandi_acuan_pic_mapping [1c])
+  -> RiskProfileGenerator (batch generation [1c])
+  -> RiskProfileRecalculator (per-risk re-calculate [1c])
+  -> ScoreRatingAdjuster (Inherent/KPMR/Komposit/Final Rating [1c])
+  -> PicStatusIndicator (PIC completion tracking [1c])
+  -> BeforeAfterMatrix (dual adjustment tables [1c])
+  -> Parameter Sandi Acuan (PIC resolution [1c])
+  -> Parameter Matrix Data Source (per-sandi bobot [1c])
 
 Report Module
   -> Data Table Module
@@ -905,6 +1122,8 @@ Report Module
   -> Activity Log (ActivityLogger)
   -> AssessmentFactorResolver (DIRECT_KODE / FORMULA)
   -> Parameter Matrix Profil Risiko (weight values)
+  -> Parameter Matrix Data Source (per-sandi bobot [1c])
+  -> Worksheet Risk Profile (auto-generate on publish [1c])
 
 Configuration Module (User Mgmt, Role Mgmt)
   -> CRUD Engine Module
@@ -949,25 +1168,30 @@ Infrastructure Layer (all modules depend on this)
 | `notifications` | In-app notifications (user_id, title, body, link, read, timestamp) | 1 |
 | `sessions` | Active sessions for preventing multiple logins | 1 |
 
-### Domain Tables (Phase 1 + 1b)
+### Domain Tables (Phase 1 + 1b + 1c)
 
 | Table | Purpose | Phase |
 |---|---|---|
-| `companies` | LJK company master data (name, address, phone, is_internal, organization_type) | 1 |
+| `companies` | LJK company master data (name, address, phone, is_internal, organization_type, **company_type** [1c]) | 1 |
 | `parameter_inheren` | Inherent risk parameters per risk profile | 1 |
-| `parameter_inheren_thresholds` | Scoring guideline thresholds (score, min%, max%, guide) | 1 |
+| `parameter_inheren_thresholds` | Scoring guideline thresholds (score, min%, max%, guide, **rating** [1c], **mapped_score** [1c]) | 1 |
 | `parameter_kpmr` | KPMR parameters per risk profile | 1 |
 | `parameter_matrix_profil_risiko` | **Weight values (bobot) for Inheren/KPMR/Composite** per risk type, with effective dates | 1b |
+| `parameter_matrix_data_source` | **Per-sandi bobot (weight)** within a risk type. Detail view with LJK breakdown. | 1c |
+| `sandi_acuan_pic_mapping` | **Dynamic PIC assignment** per sandi acuan. Supports ALL_LJK, COMPANY_TYPE, INDIVIDUAL_LJK modes. | 1c |
 | `datasource_codes` | **Kode sandi registry** with aggregation method (SUM/AVERAGE), PIC mapping, risk type | 1b |
 | `assessment_factor_definitions` | **Sandi acuan definitions** with resolution type (DIRECT_KODE/FORMULA) per risk type | 1b |
-| `worksheet_source_data` | Source data header (risk_type, month, year, company_id, status) | 1 |
-| `worksheet_inherent_values` | Inherent data rows per worksheet | 1 |
-| `worksheet_kpmr_values` | KPMR data rows per worksheet | 1 |
+| `worksheet_source_data` | Source data header (risk_type, month, year, company_id, status). **(Phase 1c)**: values now include petunjuk_pengisian and keterangan fields. | 1 |
+| `worksheet_inherent_values` | Inherent data rows per worksheet. **(Phase 1c)**: split into quantitative (numeric) and qualitative (dropdown) sub-types with keterangan. | 1 |
+| `worksheet_kpmr_values` | KPMR data rows per worksheet. **(Phase 1c)**: dropdown rating 1-5 with keterangan. | 1 |
 | `worksheet_original_values` | Immutable original values | 1 |
 | `worksheet_override_values` | Override values (overrides original when present) | 1 |
-| `worksheet_consolidated` | Consolidated view data | 1 |
-| `reports_profil_risiko` | Generated integrated risk profile reports | 1 |
-| `report_adjustments` | Rating adjustments on reports | 1 |
+| `worksheet_consolidated` | Consolidated view data. **(Phase 1c)**: includes sandi_acuan column, value+keterangan display. | 1 |
+| `worksheet_risk_profile` | **Risk profile header** (period, status). **(Phase 1c - RESTRUCTURED)**: batch-generated for all 12 risks. Supports draft delete, re-calculate. | 1 |
+| `worksheet_risk_profile_scores` | **Per-risk scoring data** (before/after adjustment for Inherent, KPMR, Komposit, Final Rating). | 1c |
+| `worksheet_risk_profile_adjustments` | **Score & Rating adjustments** for Inherent, KPMR, Komposit (new), Final Rating (new). Only reflected in After Adjustment table. | 1c |
+| `reports_profil_risiko` | Generated integrated risk profile reports. **(Phase 1c)**: auto-generated on Worksheet Risk Profile publish. | 1 |
+| `report_adjustments` | Rating adjustments on reports. **(Phase 1c)**: adjustments now happen upstream in Worksheet Risk Profile. | 1 |
 
 ### Observability Tables (Phase 1b)
 
@@ -1035,6 +1259,7 @@ src/
       crud.service.ts
       entity-validator.service.ts
       soft-delete-handler.service.ts
+      action-disable-guard.service.ts        # Conditional action disable (Phase 1c)
       types.ts
     data-table/
       DataTable.tsx
@@ -1048,7 +1273,8 @@ src/
       DynamicForm.tsx
       FormStateManager.ts
       InlineEditableField.tsx
-      ThresholdEditor.tsx
+      ThresholdEditor.tsx                    # Extended: Rating + Score mapping (Phase 1c)
+      CompositeRowField.tsx                  # Quantitative/Qualitative composite row (Phase 1c)
       ChangeLogPreview.tsx
       types.ts
     import-export/
@@ -1070,8 +1296,9 @@ src/
       DeleteConfirmationDialog.tsx
       types.ts
     draft-management/
-      draft.service.ts
+      draft.service.ts                       # Extended: deleteDraft() (Phase 1c)
       DraftListView.tsx
+      DraftDeleteConfirmation.tsx             # Draft deletion popup (Phase 1c)
       types.ts
     role-permission/
       role.service.ts
@@ -1097,17 +1324,25 @@ src/
       SidebarNavigation.tsx
     parameter/
       ParameterModule.tsx            # Generic parameter page factory
+      PicAssignmentEditor.tsx        # Radio button PIC mode editor (Phase 1c)
       configs/
         company.config.ts
         inheren.config.ts
         kpmr.config.ts
         matrix-profil-risiko.config.ts      # Bobot weight management (Phase 1b)
+        sandi-acuan.config.ts               # PIC assignment management (Phase 1c)
+        matrix-data-source.config.ts        # Per-sandi bobot management (Phase 1c)
     worksheet/
       WorksheetModule.tsx            # Generic worksheet page factory
       SteppedFormWizard.tsx
       OriginalValueStore.service.ts
       OverrideValueStore.service.ts
-      ConsolidationEngine.service.ts        # SUM/AVERAGE per kode sandi (Phase 1b)
+      ConsolidationEngine.service.ts        # SUM/AVERAGE per kode sandi (Phase 1b), dynamic PIC (Phase 1c)
+      RiskProfileGenerator.service.ts       # Batch-generate all 12 risks (Phase 1c)
+      RiskProfileRecalculator.service.ts    # Per-risk re-calculate (Phase 1c)
+      ScoreRatingAdjuster.service.ts        # Extended adjustments: Komposit + Final Rating (Phase 1c)
+      PicStatusIndicator.tsx                # PIC completion status per risk (Phase 1c)
+      BeforeAfterMatrix.tsx                 # Dual before/after adjustment tables (Phase 1c)
       DetailExpandCard.tsx
       configs/
         source-data.config.ts
@@ -1261,3 +1496,83 @@ Summary of all changes introduced in Phase 1b (FSIS) relative to the original Ph
 | `TracingService` | `infrastructure/observability/` |
 | `TracingMiddleware` | `infrastructure/observability/` |
 | `LoggingMiddleware` | `infrastructure/observability/` |
+
+---
+
+## 10. Phase 1c Change Log
+
+Summary of all changes introduced in Phase 1c relative to Phase 1 + 1b. Phase 1c focuses on completing features for the **December 2025 reporting cycle**.
+
+| # | REQ ID | Change | Type | Affected Modules | Section |
+|---|---|---|---|---|---|
+| 1 | REQ_001 | Scoring Guideline: add **Rating** column (1-5) and **Score** mapping. 3-step lookup: ratio → threshold → Rating → Score. | **Change** | Parameter Module (ThresholdEditor), Report Module (CompositeScoreCalculator) | 5.3, 5.5 |
+| 2 | REQ_002 | Threshold min/max visible to **Checker and Approver** in View mode (previously Maker-only during Edit). | **Change** | Parameter Module, Role & Permission Module | 5.3, 4.9 |
+| 3 | REQ_003 | **Data Source Inherent UI overhaul**: no default "0.00", mandatory validation, split into Kuantitatif (numeric) and Kualitatif (dropdown 1-5/1-2). New composite row pattern: Value + Petunjuk Pengisian + Keterangan. | **Redesign** | Worksheet Module, Form Engine (CompositeRowField) | 5.4, 4.4 |
+| 4 | REQ_004 | **Data Source KPMR**: new sandi mapping, dropdown rating 1-5 with Keterangan. | **Change** | Worksheet Module | 5.4 |
+| 5 | REQ_005 | **Consolidated UI**: add Sandi Acuan column, display Value + Keterangan with line break. | **Change** | Worksheet Module | 5.4 |
+| 6 | REQ_006 | **Consolidated dynamic PIC**: auto-includes new PIC LJK companies from Parameter Sandi Acuan. | **Change** | Worksheet Module (ConsolidationEngine) | 5.4 |
+| 7 | REQ_007 | **Download Excel** for Consolidated Inherent & KPMR. | **New Feature** | Worksheet Module, Import/Export Engine | 5.4, 4.5 |
+| 8 | REQ_008 | **Formula change**: Risk Profile Inherent calculation updated per "Risk Profile Revamp" sheet. | **Change** | Worksheet Module, Report Module | 5.4, 5.5 |
+| 9 | REQ_009 | **Formula change**: Risk Profile KPMR calculation updated per "KPMR Penilaian" sheet. | **Change** | Worksheet Module, Report Module | 5.4, 5.5 |
+| 10 | REQ_010 | **Remove PIC validation**: Worksheet Risk Profile can now be created even if not all PIC LJK have published Data Source. | **Change** | Worksheet Module | 5.4 |
+| 11 | REQ_011 | **Worksheet Risk Profile lifecycle redesign**: auto-generate all 12 risks at once, save as draft, delete draft, re-calculate, submit → approval → publish → auto-generate report. Before/After Adjustment matrix tables. | **Major Redesign** | Worksheet Module, Report Module | 5.4, 5.5 |
+| 12 | REQ_012 | **Delete Draft** for Worksheet Risk Profile (MLERM Maker only). | **New Feature** | Draft Management Module, Worksheet Module | 4.8, 5.4 |
+| 13 | REQ_013 | **Re-Calculate per risk** (or "Semua Risiko" for all 12). Button renamed to "+ Add New/Re-Calculate". | **New Feature** | Worksheet Module (RiskProfileRecalculator) | 5.4 |
+| 14 | REQ_014 | **Extended Score & Rating Adjustment**: now covers Komposit (new) + Final Rating Profil Risiko LJK (new). Changes only in After Adjustment table. | **Change** | Worksheet Module (ScoreRatingAdjuster) | 5.4 |
+| 15 | REQ_015 | **PIC Status Indicator** per risk: Success/In-progress with popup showing missing LJK. | **New Feature** | Worksheet Module (PicStatusIndicator) | 5.4 |
+| 16 | REQ_016 | **Upload Data Source via Excel** for all risk types. | **New Feature** | Worksheet Module, Import/Export Engine | 5.4, 4.5 |
+| 17 | REQ_017 | **Download template** for Data Source upload. | **New Feature** | Worksheet Module, Import/Export Engine | 5.4, 4.5 |
+| 18 | REQ_018 | **New Parameter Sandi Acuan** sub-menu: PIC assignment per sandi acuan with 3 modes (All LJK, Company Type, Individual LJK). | **New Feature** | Parameter Module | 5.3 |
+| 19 | REQ_019 | **New Parameter Matrix - Data Source** sub-tab: per-sandi bobot management within a risk type. | **New Feature** | Parameter Module | 5.3 |
+| 20 | REQ_020 | **Rename** button "Draft" → "Save as draft" in Worksheet Data Source. | **UI Change** | Draft Management Module | 4.8 |
+| 21 | REQ_021 | **Disable delete** for published Worksheet Data Source (all LJK). | **Change** | CRUD Engine (ActionDisableGuard) | 4.2 |
+
+### New Database Tables (Phase 1c)
+
+| Table | Purpose |
+|---|---|
+| `sandi_acuan_pic_mapping` | Dynamic PIC assignment per sandi acuan (ALL_LJK / COMPANY_TYPE / INDIVIDUAL_LJK) |
+| `parameter_matrix_data_source` | Per-sandi bobot (weight) within a risk type |
+| `worksheet_risk_profile_scores` | Per-risk scoring data (before/after adjustment for Inherent, KPMR, Komposit, Final Rating) |
+| `worksheet_risk_profile_adjustments` | Score & Rating adjustments for all 4 dimensions |
+
+### Updated Tables (Phase 1c)
+
+| Table | Changes |
+|---|---|
+| `companies` | Added `company_type` column (used by Parameter Sandi Acuan Company Type filter) |
+| `parameter_inheren_thresholds` | Added `rating` (1-5) and `mapped_score` columns for 3-step scoring pipeline |
+| `worksheet_source_data` | Values now include `petunjuk_pengisian` and `keterangan` fields |
+| `worksheet_inherent_values` | Split into quantitative (numeric) and qualitative (dropdown) sub-types with `keterangan` |
+| `worksheet_kpmr_values` | Dropdown rating 1-5 with `keterangan` |
+| `worksheet_consolidated` | Added `sandi_acuan` column, value+keterangan display |
+| `worksheet_risk_profile` | Restructured: batch-generated for all 12 risks, supports draft delete, re-calculate |
+
+### New Services/Components (Phase 1c)
+
+| Component | Location |
+|---|---|
+| `ActionDisableGuard` | `core/crud-engine/` |
+| `CompositeRowField` | `core/form-engine/` |
+| `DraftDeleteConfirmation` | `core/draft-management/` |
+| `PicAssignmentEditor` | `features/parameter/` |
+| `RiskProfileGenerator` | `features/worksheet/` |
+| `RiskProfileRecalculator` | `features/worksheet/` |
+| `ScoreRatingAdjuster` | `features/worksheet/` |
+| `PicStatusIndicator` | `features/worksheet/` |
+| `BeforeAfterMatrix` | `features/worksheet/` |
+
+### Future Enhancements (noted in PRD, out of Phase 1c scope)
+
+| # | Enhancement | Impact |
+|---|---|---|
+| 1 | Activate/deactivate sandi acuan via UI | Parameter Module extension |
+| 2 | Threshold rounding (2 decimal) to prevent overlap | Parameter Inheren ThresholdEditor |
+| 3 | Threshold formula operators (<= , < , >= , >) | Parameter Inheren ThresholdEditor |
+| 4 | Audit trail / approval notes | Approval Workflow Module |
+| 5 | Parameterized Company Type CRUD | Parameter Company extension, new `company_types` table |
+| 6 | Auto-save draft (every 2 min) | Draft Management Module (DraftAutoSave) |
+| 7 | Save as draft + auto-save for all input features | Draft Management Module extension |
+| 8 | "Back" button navigation for multi-page features | Application Shell / Router |
+| 9 | Role & Workflow fix for edit/delete across LJK entities | Role & Permission Module, Approval Workflow Module |
+| 10 | Version history for Worksheet Risk Profile | New `worksheet_risk_profile_versions` table, version browser UI |

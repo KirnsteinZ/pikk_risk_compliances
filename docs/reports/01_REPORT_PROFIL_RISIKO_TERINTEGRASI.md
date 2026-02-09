@@ -1,6 +1,6 @@
 # Report Module: Laporan Profil Risiko Terintegrasi
 
-## Phase: 1 + 1b (Updated)
+## Phase: 1 + 1b + 1c (Updated)
 
 ---
 
@@ -8,6 +8,8 @@
 
 ### 1.1 Purpose
 The **Laporan Profil Risiko Terintegrasi** (Integrated Risk Profile Report) is the primary deliverable of the FSIS (Financial Services Integrated System). It consolidates inherent risk scores and KPMR (Kualitas Penerapan Manajemen Risiko) scores from all Lembaga Jasa Keuangan (LJK) entities within the Konglomerasi Keuangan Sinar Mas into a single integrated risk profile report for submission to OJK (Otoritas Jasa Keuangan).
+
+**(Phase 1c)**: The report is now **auto-generated** when a Worksheet Risk Profile is published (REQ_011 step 7). It is no longer manually triggered. The report uses the "After Adjustment" values from the published Worksheet Risk Profile, which already include all 4 dimensions of adjustment (Inherent, KPMR, Komposit, Final Rating).
 
 ### 1.2 Regulatory Basis
 - **POJK No.17/POJK.03/2014** - Penerapan Manajemen Risiko Terintegrasi Bagi Konglomerasi Keuangan
@@ -18,8 +20,8 @@ The **Laporan Profil Risiko Terintegrasi** (Integrated Risk Profile Report) is t
 | Role | Access Level |
 |---|---|
 | Maker (LJK PIC) | View report for their assigned company/companies only (Phase 1b: multi-company context), cannot adjust ratings |
-| Checker (MLERM Reviewer) | View report, can override values, can adjust ratings. **Note: Checker stage may not exist for LJK 2-stage workflows (Phase 1b).** |
-| Approver (MLERM Approver) | View report, can adjust ratings, final approval |
+| Checker (MLERM Reviewer) | View report, can override values. **Note: Checker stage may not exist for LJK 2-stage workflows (Phase 1b).** **(Phase 1c)**: Rating adjustments now happen upstream in Worksheet Risk Profile, not in this Report directly. |
+| Approver (MLERM Approver) | View report, final approval. **(Phase 1c)**: Rating adjustments moved upstream to Worksheet Risk Profile. |
 | IT UM / IT Product Support | No access to report menu |
 
 ---
@@ -68,6 +70,26 @@ Where:
 - **KPMR Score** = Weighted sum of KPMR indicators for the specific risk type
 - **Weights (Bobot)** for individual indicators are defined in Parameter Inheren and Parameter KPMR respectively
 - **Inherent Weight / KPMR Weight** = Read from `parameter_matrix_profil_risiko` table (Phase 1b). Previously hardcoded as `/ 2` (equal 50/50 split). Now dynamically configurable per risk type via the Parameter Matrix Profil Risiko sub-menu.
+- **(Phase 1c) Per-sandi bobot** = Read from `parameter_matrix_data_source` table. Provides weight at the individual sandi acuan level within a risk type.
+
+### 2.2b Scoring Pipeline (Phase 1c - REQ_001)
+
+The scoring pipeline for Inherent risk now uses a **3-step lookup** instead of the previous 2-step approach:
+
+```
+Step 1: Calculate Ratio
+  ratio = assessment_factor_value (e.g., 2.94%)
+
+Step 2: Map Ratio to Threshold Range → get Rating
+  threshold = SELECT * FROM parameter_inheren_thresholds
+              WHERE min_value <= ratio AND ratio < max_value
+  rating = threshold.rating  (e.g., Rating = 3)
+
+Step 3: Map Rating to Score
+  score = threshold.mapped_score  (e.g., Score = 60)
+```
+
+This replaces the previous direct threshold → score mapping. The intermediate Rating (1-5) is now explicitly stored and displayed.
 
 ### 2.3 Original vs Override Value Logic
 
@@ -103,6 +125,10 @@ The following 10 risk types are assessed (based on OJK regulation, updated Phase
 | 8 | Risiko Reputasi | Non-Financial Risk | 1 |
 | 9 | Risiko Imbal Hasil | Financial Risk (Islamic Banking) | 1b |
 | 10 | Risiko Asuransi | Financial Risk (Insurance) | 1b |
+| 11 | Risiko Investasi | Financial Risk | 1c |
+| 12 | Risiko Transaksi Intragroup | Financial Risk | 1c |
+
+**(Phase 1c)**: All 12 risk types are now batch-generated together when creating a Worksheet Risk Profile (REQ_011).
 
 ---
 
@@ -191,29 +217,38 @@ Indicator Breakdown:
 +---------------------------+-------+-------+--------+
 ```
 
-### 3.4 Rating Adjustment
+### 3.4 Rating Adjustment (Phase 1c: Moved Upstream)
 
-**Trigger**: User clicks "Add Adjustment" button on the Report Detail page.
+**(Phase 1c)**: Rating adjustments are now performed in the **Worksheet Risk Profile** module (upstream), not in the Report directly. The Report displays the final adjusted values as read-only.
 
-**Acceptance Criteria**:
-- **AC 2c** - Pop-up Confirmation Adjust the Rating:
-  - Given: User is on the Report Detail page
-  - When: User clicks "Add Adjustment"
-  - Then: A pop-up dialog appears with fields to adjust the rating (new score, justification text)
-- **AC 2d** - Notification Adjust Rating Submission Success:
-  - Given: User confirms the adjustment
-  - When: Adjustment is submitted successfully
-  - Then: System displays success notification
-  - The adjusted value is stored in `report_adjustments` table (does NOT modify the original or override worksheet values)
+The adjustment scope has expanded from 2 dimensions to **4 dimensions** (REQ_014):
+
+| Dimension | Phase 1 | Phase 1c |
+|---|---|---|
+| Inherent Score & Rating | per risk type per LJK | per risk type per LJK (unchanged) |
+| KPMR Score & Rating | per risk type per LJK | per risk type per LJK (unchanged) |
+| **Komposit Score & Rating** | N/A | **(NEW)** per risk type per LJK |
+| **Final Rating Profil Risiko LJK** | N/A | **(NEW)** one rating per LJK across all risks |
+
+Adjustments are made via `ScoreRatingAdjuster` in the Worksheet Risk Profile and are reflected only in the "After Adjustment" table. The "Before Adjustment" table always shows the raw calculated values.
+
+**Previous behavior** (Phase 1): User clicked "Add Adjustment" on Report Detail page → pop-up dialog.
+**New behavior** (Phase 1c): Adjustments happen in Worksheet Risk Profile → published values flow to Report automatically.
 
 ---
 
 ## 4. Report Generation Logic
 
 ### 4.1 Trigger
-The report is generated/refreshed when:
+
+**(Phase 1c - REQ_011 step 7)**: The report is now **auto-generated** when a Worksheet Risk Profile is published. This replaces the previous manual trigger.
+
+Previous triggers (Phase 1, kept as fallback):
 1. All worksheet source data for all LJK for a given reporting period are in **Approved** status.
 2. A manual "Generate Report" action is triggered by an authorized user (Checker/Approver).
+
+New trigger (Phase 1c):
+3. **Worksheet Risk Profile publish event** → System auto-generates the Report using the published "After Adjustment" values.
 
 ### 4.2 Consolidation Steps
 
@@ -243,16 +278,21 @@ Step 4: Calculate Composite (Phase 1b: dynamic weights from parameter_matrix_pro
              WHERE risk_type = current_risk_type AND effective_until IS NULL
   - composite[ljk][risk_type] = (inherent_total * matrix.inherent_weight) + (kpmr_total * matrix.kpmr_weight)
 
-Step 5: Apply Rating
-  - Map composite score to rating using threshold parameters:
-    Score 1      -> "Low"
-    Score 2      -> "Low to Moderate"
-    Score 3      -> "Moderate"
-    Score 4      -> "Moderate to High"
-    Score 5      -> "High"
-  (Exact thresholds defined in Parameter Inheren scoring guidelines)
+Step 5: Apply Rating (Phase 1c: 3-step scoring pipeline)
+  - Phase 1c scoring pipeline:
+    Step 5a: ratio = assessment_factor_value
+    Step 5b: threshold = lookup from parameter_inheren_thresholds WHERE min <= ratio < max
+    Step 5c: rating = threshold.rating (1-5)
+    Step 5d: score = threshold.mapped_score
+  - Rating labels:
+    Rating 1 -> "Low"
+    Rating 2 -> "Low to Moderate"
+    Rating 3 -> "Moderate"
+    Rating 4 -> "Moderate to High"
+    Rating 5 -> "High"
+  (Thresholds + Rating + mapped_score defined in parameter_inheren_thresholds)
 
-Step 5b: Resolve Assessment Factors for Risiko Asuransi (Phase 1b)
+Step 5e: Resolve Assessment Factors for Risiko Asuransi (Phase 1b)
   - For each assessment factor (1.1, 1.2.1, 1.2.2, 1.3, 1.4):
     - def = SELECT * FROM assessment_factor_definitions WHERE risk_type = 'Risiko Asuransi'
     - if def.resolution_type == 'DIRECT_KODE': value = worksheet_values[def.direct_kode_sandi]
@@ -270,8 +310,12 @@ Step 6: Consolidate Across LJK
     integrated_kpmr[risk_type] = WEIGHTED_AVG(kpmr_total[ljk][risk_type], weight=ljk_bobot)
     integrated_composite[risk_type] = (integrated_inherent * integrated_kpmr) / 2
 
-Step 7: Apply Adjustments
-  - If report_adjustments exist for any cell, apply them on top of calculated values
+Step 7: Apply Adjustments (Phase 1c: 4-dimension from Worksheet Risk Profile)
+  - Phase 1c: adjustments come from worksheet_risk_profile_adjustments (upstream)
+  - Dimensions: Inherent Score/Rating, KPMR Score/Rating, Komposit Score/Rating (new), Final Rating (new)
+  - "Before Adjustment" table = raw calculated values (Steps 1-6)
+  - "After Adjustment" table = calculated values + adjustments from Worksheet Risk Profile
+  - Legacy: report_adjustments table still used for Phase 1 backward compatibility
 ```
 
 ### 4.3 Rating Mapping Table
@@ -313,35 +357,35 @@ The exported Excel file follows OJK's standard format (Kertas Kerja):
 
 | Service | Responsibility |
 |---|---|
-| `ReportGenerationService` | Orchestrates the full report generation pipeline (Steps 1-7). |
-| `CompositeScoreCalculator` | Calculates composite score using dynamic weights from `parameter_matrix_profil_risiko` (Phase 1b). |
+| `ReportGenerationService` | Orchestrates the full report generation pipeline (Steps 1-7). **(Phase 1c)**: Now triggered automatically on Worksheet Risk Profile publish. Reads "After Adjustment" values from `worksheet_risk_profile_scores` and `worksheet_risk_profile_adjustments`. |
+| `CompositeScoreCalculator` | Calculates composite score using dynamic weights from `parameter_matrix_profil_risiko` (Phase 1b). **(Phase 1c)**: Also reads per-sandi bobot from `parameter_matrix_data_source`. Uses 3-step scoring pipeline (ratio -> threshold -> Rating -> Score). |
 | `AssessmentFactorResolver` | **(Phase 1b)** Resolves sandi acuan: supports both DIRECT_KODE (new kode 300-304) and FORMULA (legacy) resolution. |
-| `RatingMapper` | Maps composite score to rating level using configurable thresholds. |
-| `ReportConsolidationService` | Aggregates per-LJK scores into integrated scores using weighted averages. |
+| `RatingMapper` | Maps composite score to rating level using configurable thresholds. **(Phase 1c)**: Now uses `rating` and `mapped_score` columns from `parameter_inheren_thresholds`. |
+| `ReportConsolidationService` | Aggregates per-LJK scores into integrated scores using weighted averages. **(Phase 1c)**: Dynamic PIC list from `sandi_acuan_pic_mapping` (no longer static). |
 | `EffectiveValueResolver` | Resolves the effective value (override > original) for each data cell. |
 | `ReportExportService` | Generates Excel/PDF export files. |
-| `ReportAdjustmentService` | Manages rating adjustment CRUD with audit trail. |
+| `ReportAdjustmentService` | Manages rating adjustment CRUD with audit trail. **(Phase 1c)**: Rating adjustments now happen upstream in Worksheet Risk Profile. This service reads from `worksheet_risk_profile_adjustments` for new reports. |
 
 ### 6.2 UI Components
 
 | Component | Description |
 |---|---|
 | `ReportSummaryPage` | List view of all report periods with search/filter. |
-| `ReportOverviewPage` | Consolidated view with all 8 risk types and scores. |
-| `ReportDetailPage` | Per-risk-type detail with per-LJK and per-indicator breakdown. |
-| `RatingAdjustmentDialog` | Pop-up form for adjusting ratings with justification. |
+| `ReportOverviewPage` | Consolidated view with all 12 risk types (Phase 1c: expanded from 10) and scores. |
+| `ReportDetailPage` | Per-risk-type detail with per-LJK and per-indicator breakdown. **(Phase 1c)**: Shows Before/After Adjustment tables with 4-dimension adjustments. |
+| `RatingAdjustmentDialog` | **(Phase 1c - Deprecated for new reports)**: Rating adjustments now happen in Worksheet Risk Profile. Kept for backward compatibility with Phase 1 reports. |
 | `ReportExportButton` | Triggers Excel/PDF export with confirmation dialog. |
-| `ScoreComparisonView` | Side-by-side view of Original vs Override vs Adjusted values. |
+| `ScoreComparisonView` | **(Phase 1c)**: Now shows Before Adjustment vs After Adjustment (4 dimensions: Inherent, KPMR, Komposit, Final Rating). Replaces the previous Original vs Override vs Adjusted view for new reports. |
 
 ### 6.3 Database Tables
 
 | Table | Key Columns | Description |
 |---|---|---|
-| `reports_profil_risiko` | id, period_month, period_year, status, generated_at, generated_by | Report header |
-| `report_risk_type_scores` | report_id, risk_type, inherent_score, kpmr_score, composite_score, rating | Per-risk-type consolidated scores |
-| `report_ljk_scores` | report_id, risk_type, ljk_id, inherent_score, kpmr_score, composite_score, rating | Per-LJK per-risk-type scores |
+| `reports_profil_risiko` | id, period_month, period_year, status, generated_at, generated_by, **source_worksheet_risk_profile_id** [1c] | Report header. **(Phase 1c)**: Links to source Worksheet Risk Profile. |
+| `report_risk_type_scores` | report_id, risk_type, inherent_score, kpmr_score, composite_score, rating, **inherent_rating** [1c], **kpmr_rating** [1c], **komposit_rating** [1c], **final_rating** [1c] | Per-risk-type consolidated scores. **(Phase 1c)**: Extended with 4-dimension ratings. |
+| `report_ljk_scores` | report_id, risk_type, ljk_id, inherent_score, kpmr_score, composite_score, rating, **before_inherent_score** [1c], **before_kpmr_score** [1c], **before_komposit_score** [1c] | Per-LJK scores. **(Phase 1c)**: Stores both before and after adjustment values. |
 | `report_indicator_scores` | report_id, risk_type, ljk_id, indicator_id, inherent_score, kpmr_score, weight, weighted_score | Indicator-level detail |
-| `report_adjustments` | id, report_id, risk_type, ljk_id, field, original_value, adjusted_value, justification, adjusted_by, adjusted_at | Adjustment audit trail |
+| `report_adjustments` | id, report_id, risk_type, ljk_id, field, original_value, adjusted_value, justification, adjusted_by, adjusted_at | Adjustment audit trail. **(Phase 1c)**: For new reports, adjustments come from `worksheet_risk_profile_adjustments` upstream. |
 
 ---
 
@@ -350,11 +394,14 @@ The exported Excel file follows OJK's standard format (Kertas Kerja):
 | Core Module | How It's Used |
 |---|---|
 | Data Table Module | Summary page table with search, filter, pagination |
-| Confirmation Dialog Module | Rating adjustment confirmation, export confirmation |
-| Notification Module | Success/error toasts for adjustment and export |
-| Role & Permission Module (Multi-Company) | Controls who can view reports, adjust ratings, export. **(Phase 1b)** Scoped by user's company context. |
-| Activity Logger | Logs report generation, adjustment, and export events |
+| Confirmation Dialog Module | Export confirmation |
+| Notification Module | Success/error toasts for export |
+| Role & Permission Module (Multi-Company) | Controls who can view reports, export. **(Phase 1b)** Scoped by user's company context. |
+| Activity Logger | Logs report generation and export events |
 | Parameter Matrix Profil Risiko | **(Phase 1b)** Provides dynamic Inherent/KPMR weights per risk type |
+| Parameter Matrix Data Source | **(Phase 1c)** Provides per-sandi bobot (weight) within a risk type |
+| Parameter Sandi Acuan | **(Phase 1c)** Provides dynamic PIC assignment per sandi acuan |
+| Worksheet Risk Profile | **(Phase 1c)** Source of truth for report data. Report auto-generated on publish. |
 
 ---
 
@@ -371,14 +418,21 @@ Parameter Module                    Worksheet Module
   |                                   |
   +----> Report Generation Service <--+
                     |                 |
-  Parameter Matrix  |   Assessment    |
-  Profil Risiko     |   Factor Defs   |
-  (Phase 1b)        |   (Phase 1b)    |
-  | provides:       |   | provides:   |
-  | - inherent_weight|   | - sandi acuan resolution
-  | - kpmr_weight   |   | - DIRECT_KODE / FORMULA
-  |                 |   |             |
-  +--------> v <----+---+             |
+  Parameter Matrix  |   Assessment    |   Worksheet Risk Profile (Phase 1c)
+  Profil Risiko     |   Factor Defs   |     |
+  (Phase 1b)        |   (Phase 1b)    |     | provides:
+  | provides:       |   | provides:   |     | - Before/After Adjustment scores
+  | - inherent_weight|   | - sandi acuan|    | - 4-dim adjustments (Inherent,
+  | - kpmr_weight   |   | - resolution |    |   KPMR, Komposit, Final Rating)
+  |                 |   |             |     | - PIC status per risk
+  |  Param Matrix   |   |             |     | - Auto-generate trigger on publish
+  |  Data Source    |   |             |     |
+  |  (Phase 1c)     |   |             |     |
+  |  | provides:    |   |             |     |
+  |  | - per-sandi  |   |             |     |
+  |  |   bobot      |   |             |     |
+  |  |              |   |             |     |
+  +--+----> v <-----+---+-------------+-----+
           Profil Risiko Terintegrasi Report
                     |
                     v
