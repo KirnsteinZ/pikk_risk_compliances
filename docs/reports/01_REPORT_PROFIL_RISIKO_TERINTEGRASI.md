@@ -1,13 +1,13 @@
 # Report Module: Laporan Profil Risiko Terintegrasi
 
-## Phase: 1 (Current Scope)
+## Phase: 1 + 1b (Updated)
 
 ---
 
 ## 1. Report Overview
 
 ### 1.1 Purpose
-The **Laporan Profil Risiko Terintegrasi** (Integrated Risk Profile Report) is the primary deliverable of the Dashboard KK system. It consolidates inherent risk scores and KPMR (Kualitas Penerapan Manajemen Risiko) scores from all Lembaga Jasa Keuangan (LJK) entities within the Konglomerasi Keuangan Sinar Mas into a single integrated risk profile report for submission to OJK (Otoritas Jasa Keuangan).
+The **Laporan Profil Risiko Terintegrasi** (Integrated Risk Profile Report) is the primary deliverable of the FSIS (Financial Services Integrated System). It consolidates inherent risk scores and KPMR (Kualitas Penerapan Manajemen Risiko) scores from all Lembaga Jasa Keuangan (LJK) entities within the Konglomerasi Keuangan Sinar Mas into a single integrated risk profile report for submission to OJK (Otoritas Jasa Keuangan).
 
 ### 1.2 Regulatory Basis
 - **POJK No.17/POJK.03/2014** - Penerapan Manajemen Risiko Terintegrasi Bagi Konglomerasi Keuangan
@@ -17,8 +17,8 @@ The **Laporan Profil Risiko Terintegrasi** (Integrated Risk Profile Report) is t
 ### 1.3 User Audience
 | Role | Access Level |
 |---|---|
-| Maker (LJK PIC) | View report, cannot adjust ratings |
-| Checker (MLERM Reviewer) | View report, can override values, can adjust ratings |
+| Maker (LJK PIC) | View report for their assigned company/companies only (Phase 1b: multi-company context), cannot adjust ratings |
+| Checker (MLERM Reviewer) | View report, can override values, can adjust ratings. **Note: Checker stage may not exist for LJK 2-stage workflows (Phase 1b).** |
 | Approver (MLERM Approver) | View report, can adjust ratings, final approval |
 | IT UM / IT Product Support | No access to report menu |
 
@@ -60,13 +60,14 @@ Parameter KPMR                     Worksheet Consolidated
 ### 2.2 Composite Score Formula
 
 ```
-Composite Score (per risk type, per LJK) = (Inherent Score x KPMR Score) / 2
+Composite Score (per risk type, per LJK) = (Inherent Score x Inherent Weight + KPMR Score x KPMR Weight)
 ```
 
 Where:
 - **Inherent Score** = Weighted sum of inherent risk indicators for the specific risk type
 - **KPMR Score** = Weighted sum of KPMR indicators for the specific risk type
-- **Weights (Bobot)** are defined in Parameter Inheren and Parameter KPMR respectively
+- **Weights (Bobot)** for individual indicators are defined in Parameter Inheren and Parameter KPMR respectively
+- **Inherent Weight / KPMR Weight** = Read from `parameter_matrix_profil_risiko` table (Phase 1b). Previously hardcoded as `/ 2` (equal 50/50 split). Now dynamically configurable per risk type via the Parameter Matrix Profil Risiko sub-menu.
 
 ### 2.3 Original vs Override Value Logic
 
@@ -88,18 +89,20 @@ effective_value(risk_type, indicator, ljk) =
 
 ### 2.4 Risk Types Covered
 
-The following 8 risk types are assessed (based on OJK regulation):
+The following 10 risk types are assessed (based on OJK regulation, updated Phase 1b):
 
-| No | Risk Type (Tipe Risiko) | Category |
-|---|---|---|
-| 1 | Risiko Kredit | Financial Risk |
-| 2 | Risiko Pasar | Financial Risk |
-| 3 | Risiko Likuiditas | Financial Risk |
-| 4 | Risiko Operasional | Non-Financial Risk |
-| 5 | Risiko Hukum | Non-Financial Risk |
-| 6 | Risiko Kepatuhan | Non-Financial Risk |
-| 7 | Risiko Stratejik | Non-Financial Risk |
-| 8 | Risiko Reputasi | Non-Financial Risk |
+| No | Risk Type (Tipe Risiko) | Category | Phase |
+|---|---|---|---|
+| 1 | Risiko Kredit | Financial Risk | 1 |
+| 2 | Risiko Pasar | Financial Risk | 1 |
+| 3 | Risiko Likuiditas | Financial Risk | 1 |
+| 4 | Risiko Operasional | Non-Financial Risk | 1 |
+| 5 | Risiko Hukum | Non-Financial Risk | 1 |
+| 6 | Risiko Kepatuhan | Non-Financial Risk | 1 |
+| 7 | Risiko Stratejik | Non-Financial Risk | 1 |
+| 8 | Risiko Reputasi | Non-Financial Risk | 1 |
+| 9 | Risiko Imbal Hasil | Financial Risk (Islamic Banking) | 1b |
+| 10 | Risiko Asuransi | Financial Risk (Insurance) | 1b |
 
 ---
 
@@ -226,12 +229,19 @@ Step 2: Apply Parameter Weights
       weighted_inherent[indicator] = effective_inherent_score[indicator] * bobot_inheren[indicator]
       weighted_kpmr[indicator] = effective_kpmr_score[indicator] * bobot_kpmr[indicator]
 
-Step 3: Aggregate Per LJK
+Step 3: Aggregate Per LJK (Phase 1b: per-kode-sandi aggregation)
+  - For each kode_sandi:
+    - config = lookup aggregation_method from datasource_codes table
+    - if config.aggregation_method == 'SUM': aggregate = SUM(values across applicable LJK)
+    - if config.aggregation_method == 'AVERAGE': aggregate = AVG(values across applicable LJK)
   - inherent_total[ljk][risk_type] = SUM(weighted_inherent[indicator]) for all indicators in risk_type
   - kpmr_total[ljk][risk_type] = SUM(weighted_kpmr[indicator]) for all indicators in risk_type
+  - NOTE: Risiko Asuransi kode sandi 300-304 use AVERAGE aggregation (Phase 1b)
 
-Step 4: Calculate Composite
-  - composite[ljk][risk_type] = (inherent_total * kpmr_total) / 2
+Step 4: Calculate Composite (Phase 1b: dynamic weights from parameter_matrix_profil_risiko)
+  - matrix = SELECT inherent_weight, kpmr_weight FROM parameter_matrix_profil_risiko
+             WHERE risk_type = current_risk_type AND effective_until IS NULL
+  - composite[ljk][risk_type] = (inherent_total * matrix.inherent_weight) + (kpmr_total * matrix.kpmr_weight)
 
 Step 5: Apply Rating
   - Map composite score to rating using threshold parameters:
@@ -241,6 +251,18 @@ Step 5: Apply Rating
     Score 4      -> "Moderate to High"
     Score 5      -> "High"
   (Exact thresholds defined in Parameter Inheren scoring guidelines)
+
+Step 5b: Resolve Assessment Factors for Risiko Asuransi (Phase 1b)
+  - For each assessment factor (1.1, 1.2.1, 1.2.2, 1.3, 1.4):
+    - def = SELECT * FROM assessment_factor_definitions WHERE risk_type = 'Risiko Asuransi'
+    - if def.resolution_type == 'DIRECT_KODE': value = worksheet_values[def.direct_kode_sandi]
+    - if def.resolution_type == 'FORMULA': value = evaluate(def.formula_expression)
+  - Sandi acuan mapping (Phase 1b):
+    - Factor 1.1 (Rasio Cadangan Teknis/Premi Neto) -> kode 300 (was (126/127)*999)
+    - Factor 1.2.1 (Rasio Klaim Bruto/Premi Bruto) -> kode 301 (was (128/028)*999)
+    - Factor 1.2.2 (Rasio Klaim Neto/Premi Neto) -> kode 302 (was (129/127)*999)
+    - Factor 1.3 (Rasio Premi Neto/Modal Sendiri) -> kode 303 (was (127/041)*999)
+    - Factor 1.4 (Rasio Pembatalan Polis) -> kode 304 (was (130/131)*999)
 
 Step 6: Consolidate Across LJK
   - For each risk_type:
@@ -292,7 +314,8 @@ The exported Excel file follows OJK's standard format (Kertas Kerja):
 | Service | Responsibility |
 |---|---|
 | `ReportGenerationService` | Orchestrates the full report generation pipeline (Steps 1-7). |
-| `CompositeScoreCalculator` | Calculates composite score: `(Inherent * KPMR) / 2`. |
+| `CompositeScoreCalculator` | Calculates composite score using dynamic weights from `parameter_matrix_profil_risiko` (Phase 1b). |
+| `AssessmentFactorResolver` | **(Phase 1b)** Resolves sandi acuan: supports both DIRECT_KODE (new kode 300-304) and FORMULA (legacy) resolution. |
 | `RatingMapper` | Maps composite score to rating level using configurable thresholds. |
 | `ReportConsolidationService` | Aggregates per-LJK scores into integrated scores using weighted averages. |
 | `EffectiveValueResolver` | Resolves the effective value (override > original) for each data cell. |
@@ -329,8 +352,9 @@ The exported Excel file follows OJK's standard format (Kertas Kerja):
 | Data Table Module | Summary page table with search, filter, pagination |
 | Confirmation Dialog Module | Rating adjustment confirmation, export confirmation |
 | Notification Module | Success/error toasts for adjustment and export |
-| Role & Permission Module | Controls who can view reports, adjust ratings, export |
+| Role & Permission Module (Multi-Company) | Controls who can view reports, adjust ratings, export. **(Phase 1b)** Scoped by user's company context. |
 | Activity Logger | Logs report generation, adjustment, and export events |
+| Parameter Matrix Profil Risiko | **(Phase 1b)** Provides dynamic Inherent/KPMR weights per risk type |
 
 ---
 
@@ -341,13 +365,20 @@ Parameter Module                    Worksheet Module
   |                                   |
   | provides:                         | provides:
   | - risk profiles & indicators      | - approved inherent scores
-  | - weights (bobot)                 | - approved KPMR scores
+  | - weights (bobot per indicator)   | - approved KPMR scores
   | - scoring thresholds              | - original & override values
   | - LJK company list               | - reporting period data
   |                                   |
   +----> Report Generation Service <--+
-                    |
-                    v
+                    |                 |
+  Parameter Matrix  |   Assessment    |
+  Profil Risiko     |   Factor Defs   |
+  (Phase 1b)        |   (Phase 1b)    |
+  | provides:       |   | provides:   |
+  | - inherent_weight|   | - sandi acuan resolution
+  | - kpmr_weight   |   | - DIRECT_KODE / FORMULA
+  |                 |   |             |
+  +--------> v <----+---+             |
           Profil Risiko Terintegrasi Report
                     |
                     v
