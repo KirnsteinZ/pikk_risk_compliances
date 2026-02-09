@@ -1,0 +1,486 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id             String              @id @default(uuid())
+  username       String              @unique
+  email          String              @unique
+  passwordHash   String              @map("password_hash")
+  fullName       String              @map("full_name")
+  isActive       Boolean             @default(true) @map("is_active")
+  isLocked       Boolean             @default(false) @map("is_locked")
+  failedAttempts Int                 @default(0) @map("failed_attempts")
+  lastLoginAt    DateTime?           @map("last_login_at")
+  createdAt      DateTime            @default(now()) @map("created_at")
+  updatedAt      DateTime            @updatedAt @map("updated_at")
+  companyRoles   UserCompanyRole[]
+  activityLogs   ActivityLog[]
+  drafts         Draft[]
+  notifications  Notification[]
+  approvalActions ApprovalAction[]
+
+  @@map("users")
+}
+
+model Role {
+  id          String           @id @default(uuid())
+  name        String           @unique
+  code        String           @unique
+  description String?
+  isActive    Boolean          @default(true) @map("is_active")
+  createdAt   DateTime         @default(now()) @map("created_at")
+  updatedAt   DateTime         @updatedAt @map("updated_at")
+  permissions RolePermission[]
+  companyRoles UserCompanyRole[]
+  workflowStages ApprovalWorkflowStage[]
+
+  @@map("roles")
+}
+
+model RolePermission {
+  id         String @id @default(uuid())
+  roleId     String @map("role_id")
+  resource   String
+  action     String
+  role       Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, resource, action])
+  @@map("role_permissions")
+}
+
+model UserCompanyRole {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  companyId String   @map("company_id")
+  roleId    String   @map("role_id")
+  isPrimary Boolean  @default(false) @map("is_primary")
+  createdAt DateTime @default(now()) @map("created_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, companyId, roleId])
+  @@map("user_company_roles")
+}
+
+model Company {
+  id           String            @id @default(uuid())
+  code         String            @unique
+  name         String
+  companyType  String            @map("company_type")
+  isActive     Boolean           @default(true) @map("is_active")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @updatedAt @map("updated_at")
+  companyRoles UserCompanyRole[]
+  worksheetSourceData WorksheetSourceData[]
+  sandiAcuanPicMappings SandiAcuanPicMapping[]
+
+  @@map("companies")
+}
+
+model ApprovalWorkflowDefinition {
+  id           String                    @id @default(uuid())
+  entityType   String                    @map("entity_type")
+  orgType      String?                   @map("org_type")
+  name         String
+  description  String?
+  isActive     Boolean                   @default(true) @map("is_active")
+  createdAt    DateTime                  @default(now()) @map("created_at")
+  updatedAt    DateTime                  @updatedAt @map("updated_at")
+  stages       ApprovalWorkflowStage[]
+  instances    ApprovalWorkflowInstance[]
+  notificationTemplates ApprovalNotificationTemplate[]
+
+  @@unique([entityType, orgType])
+  @@map("approval_workflow_definitions")
+}
+
+model ApprovalWorkflowStage {
+  id           String                     @id @default(uuid())
+  definitionId String                     @map("definition_id")
+  stageOrder   Int                        @map("stage_order")
+  name         String
+  roleId       String                     @map("role_id")
+  action       String
+  definition   ApprovalWorkflowDefinition @relation(fields: [definitionId], references: [id], onDelete: Cascade)
+  role         Role                       @relation(fields: [roleId], references: [id])
+
+  @@unique([definitionId, stageOrder])
+  @@map("approval_workflow_stages")
+}
+
+model ApprovalWorkflowInstance {
+  id             String                     @id @default(uuid())
+  definitionId   String                     @map("definition_id")
+  entityType     String                     @map("entity_type")
+  entityId       String                     @map("entity_id")
+  currentStage   Int                        @default(0) @map("current_stage")
+  status         String                     @default("DRAFT")
+  createdAt      DateTime                   @default(now()) @map("created_at")
+  updatedAt      DateTime                   @updatedAt @map("updated_at")
+  definition     ApprovalWorkflowDefinition @relation(fields: [definitionId], references: [id])
+  actions        ApprovalAction[]
+
+  @@map("approval_workflow_instances")
+}
+
+model ApprovalAction {
+  id         String                    @id @default(uuid())
+  instanceId String                    @map("instance_id")
+  userId     String                    @map("user_id")
+  action     String
+  stage      Int
+  comment    String?
+  createdAt  DateTime                  @default(now()) @map("created_at")
+  instance   ApprovalWorkflowInstance  @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  user       User                      @relation(fields: [userId], references: [id])
+
+  @@map("approval_actions")
+}
+
+model ApprovalNotificationTemplate {
+  id           String                     @id @default(uuid())
+  definitionId String                     @map("definition_id")
+  event        String
+  subject      String
+  body         String
+  definition   ApprovalWorkflowDefinition @relation(fields: [definitionId], references: [id], onDelete: Cascade)
+
+  @@map("approval_notification_templates")
+}
+
+model Draft {
+  id         String   @id @default(uuid())
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  userId     String   @map("user_id")
+  data       Json
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  user       User     @relation(fields: [userId], references: [id])
+
+  @@map("drafts")
+}
+
+model ActivityLog {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  entityType String   @map("entity_type")
+  entityId   String   @map("entity_id")
+  action     String
+  details    Json?
+  ipAddress  String?  @map("ip_address")
+  createdAt  DateTime @default(now()) @map("created_at")
+  user       User     @relation(fields: [userId], references: [id])
+
+  @@map("activity_logs")
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  type      String
+  title     String
+  message   String
+  isRead    Boolean  @default(false) @map("is_read")
+  data      Json?
+  createdAt DateTime @default(now()) @map("created_at")
+  user      User     @relation(fields: [userId], references: [id])
+
+  @@map("notifications")
+}
+
+model ParameterInheren {
+  id          String                     @id @default(uuid())
+  riskType    String                     @map("risk_type")
+  name        String
+  description String?
+  isActive    Boolean                    @default(true) @map("is_active")
+  status      String                     @default("DRAFT")
+  period      String
+  createdAt   DateTime                   @default(now()) @map("created_at")
+  updatedAt   DateTime                   @updatedAt @map("updated_at")
+  thresholds  ParameterInherenThreshold[]
+
+  @@map("parameter_inheren")
+}
+
+model ParameterInherenThreshold {
+  id            String           @id @default(uuid())
+  parameterInherenId String      @map("parameter_inheren_id")
+  sandiCode     String           @map("sandi_code")
+  sandiName     String           @map("sandi_name")
+  minValue      Float?           @map("min_value")
+  maxValue      Float?           @map("max_value")
+  guideText     String?          @map("guide_text")
+  rating        Int?
+  mappedScore   Float?           @map("mapped_score")
+  sortOrder     Int              @default(0) @map("sort_order")
+  parameterInheren ParameterInheren @relation(fields: [parameterInherenId], references: [id], onDelete: Cascade)
+
+  @@map("parameter_inheren_thresholds")
+}
+
+model ParameterKpmr {
+  id          String   @id @default(uuid())
+  riskType    String   @map("risk_type")
+  name        String
+  description String?
+  isActive    Boolean  @default(true) @map("is_active")
+  status      String   @default("DRAFT")
+  period      String
+  config      Json?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("parameter_kpmr")
+}
+
+model ParameterMatrixProfilRisiko {
+  id            String   @id @default(uuid())
+  riskType      String   @map("risk_type")
+  inherentWeight Float   @map("inherent_weight")
+  kpmrWeight    Float    @map("kpmr_weight")
+  compositeWeight Float? @map("composite_weight")
+  effectiveFrom DateTime @map("effective_from")
+  effectiveTo   DateTime? @map("effective_to")
+  status        String   @default("DRAFT")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@map("parameter_matrix_profil_risiko")
+}
+
+model DatasourceCode {
+  id              String   @id @default(uuid())
+  code            String   @unique
+  name            String
+  riskType        String   @map("risk_type")
+  category        String   @default("QUANTITATIVE")
+  aggregationMethod String @default("SUM") @map("aggregation_method")
+  petunjukPengisian String? @map("petunjuk_pengisian")
+  isActive        Boolean  @default(true) @map("is_active")
+  sortOrder       Int      @default(0) @map("sort_order")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  picMappings     SandiAcuanPicMapping[]
+
+  @@map("datasource_codes")
+}
+
+model SandiAcuanPicMapping {
+  id              String   @id @default(uuid())
+  datasourceCodeId String  @map("datasource_code_id")
+  assignmentMode  String   @map("assignment_mode")
+  companyType     String?  @map("company_type")
+  companyId       String?  @map("company_id")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  datasourceCode  DatasourceCode @relation(fields: [datasourceCodeId], references: [id], onDelete: Cascade)
+  company         Company?  @relation(fields: [companyId], references: [id])
+
+  @@map("sandi_acuan_pic_mapping")
+}
+
+model ParameterMatrixDataSource {
+  id        String   @id @default(uuid())
+  riskType  String   @map("risk_type")
+  sandiCode String   @map("sandi_code")
+  sandiName String   @map("sandi_name")
+  bobot     Float
+  status    String   @default("DRAFT")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("parameter_matrix_data_source")
+}
+
+model AssessmentFactorDefinition {
+  id             String   @id @default(uuid())
+  riskType       String   @map("risk_type")
+  name           String
+  resolutionType String   @map("resolution_type")
+  directCode     String?  @map("direct_code")
+  formula        String?
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@map("assessment_factor_definitions")
+}
+
+model WorksheetSourceData {
+  id        String   @id @default(uuid())
+  companyId String   @map("company_id")
+  riskType  String   @map("risk_type")
+  period    String
+  status    String   @default("DRAFT")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  company   Company  @relation(fields: [companyId], references: [id])
+  inherentValues WorksheetInherentValue[]
+  kpmrValues     WorksheetKpmrValue[]
+
+  @@unique([companyId, riskType, period])
+  @@map("worksheet_source_data")
+}
+
+model WorksheetInherentValue {
+  id                  String   @id @default(uuid())
+  worksheetSourceDataId String @map("worksheet_source_data_id")
+  sandiCode           String   @map("sandi_code")
+  category            String   @default("QUANTITATIVE")
+  value               Float?
+  qualitativeRating   Int?     @map("qualitative_rating")
+  petunjukPengisian   String?  @map("petunjuk_pengisian")
+  keterangan          String?
+  sortOrder           Int      @default(0) @map("sort_order")
+  worksheetSourceData WorksheetSourceData @relation(fields: [worksheetSourceDataId], references: [id], onDelete: Cascade)
+
+  @@map("worksheet_inherent_values")
+}
+
+model WorksheetKpmrValue {
+  id                  String   @id @default(uuid())
+  worksheetSourceDataId String @map("worksheet_source_data_id")
+  sandiCode           String   @map("sandi_code")
+  rating              Int?
+  petunjukPengisian   String?  @map("petunjuk_pengisian")
+  keterangan          String?
+  sortOrder           Int      @default(0) @map("sort_order")
+  worksheetSourceData WorksheetSourceData @relation(fields: [worksheetSourceDataId], references: [id], onDelete: Cascade)
+
+  @@map("worksheet_kpmr_values")
+}
+
+model WorksheetConsolidated {
+  id         String   @id @default(uuid())
+  riskType   String   @map("risk_type")
+  period     String
+  sandiCode  String   @map("sandi_code")
+  sandiAcuan String?  @map("sandi_acuan")
+  data       Json
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@unique([riskType, period, sandiCode])
+  @@map("worksheet_consolidated")
+}
+
+model WorksheetRiskProfile {
+  id        String   @id @default(uuid())
+  period    String
+  status    String   @default("DRAFT")
+  createdBy String?  @map("created_by")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  scores    WorksheetRiskProfileScore[]
+  adjustments WorksheetRiskProfileAdjustment[]
+
+  @@map("worksheet_risk_profile")
+}
+
+model WorksheetRiskProfileScore {
+  id                    String   @id @default(uuid())
+  worksheetRiskProfileId String  @map("worksheet_risk_profile_id")
+  riskType              String   @map("risk_type")
+  companyId             String?  @map("company_id")
+  companyName           String?  @map("company_name")
+  inherentScore         Float?   @map("inherent_score")
+  inherentRating        Int?     @map("inherent_rating")
+  kpmrScore             Float?   @map("kpmr_score")
+  kpmrRating            Int?     @map("kpmr_rating")
+  compositeScore        Float?   @map("composite_score")
+  compositeRating       Int?     @map("composite_rating")
+  finalRating           Int?     @map("final_rating")
+  picStatus             String   @default("IN_PROGRESS") @map("pic_status")
+  worksheetRiskProfile  WorksheetRiskProfile @relation(fields: [worksheetRiskProfileId], references: [id], onDelete: Cascade)
+
+  @@map("worksheet_risk_profile_scores")
+}
+
+model WorksheetRiskProfileAdjustment {
+  id                    String   @id @default(uuid())
+  worksheetRiskProfileId String  @map("worksheet_risk_profile_id")
+  riskType              String   @map("risk_type")
+  companyId             String?  @map("company_id")
+  dimension             String
+  originalValue         Float    @map("original_value")
+  adjustedValue         Float    @map("adjusted_value")
+  reason                String?
+  adjustedBy            String?  @map("adjusted_by")
+  createdAt             DateTime @default(now()) @map("created_at")
+  worksheetRiskProfile  WorksheetRiskProfile @relation(fields: [worksheetRiskProfileId], references: [id], onDelete: Cascade)
+
+  @@map("worksheet_risk_profile_adjustments")
+}
+
+model ReportProfilRisiko {
+  id                          String   @id @default(uuid())
+  period                      String
+  status                      String   @default("DRAFT")
+  sourceWorksheetRiskProfileId String? @map("source_worksheet_risk_profile_id")
+  data                        Json
+  generatedAt                 DateTime @default(now()) @map("generated_at")
+  createdAt                   DateTime @default(now()) @map("created_at")
+  updatedAt                   DateTime @updatedAt @map("updated_at")
+
+  @@map("reports_profil_risiko")
+}
+
+model ReportAdjustment {
+  id        String   @id @default(uuid())
+  reportId  String   @map("report_id")
+  riskType  String   @map("risk_type")
+  dimension String
+  originalValue Float @map("original_value")
+  adjustedValue Float @map("adjusted_value")
+  reason    String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("report_adjustments")
+}
+
+model DbTelemetryMetric {
+  id        String   @id @default(uuid())
+  metric    String
+  value     Float
+  metadata  Json?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("db_telemetry_metrics")
+}
+
+model RequestTrace {
+  id        String   @id @default(uuid())
+  traceId   String   @map("trace_id")
+  spanId    String   @map("span_id")
+  parentId  String?  @map("parent_id")
+  operation String
+  duration  Int
+  status    String
+  metadata  Json?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("request_traces")
+}
+
+model MiddlewareLog {
+  id           String   @id @default(uuid())
+  method       String
+  path         String
+  statusCode   Int      @map("status_code")
+  duration     Int
+  userId       String?  @map("user_id")
+  requestBody  Json?    @map("request_body")
+  responseBody Json?    @map("response_body")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@map("middleware_logs")
+}
